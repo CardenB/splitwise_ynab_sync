@@ -98,6 +98,7 @@ class YnabToSwConfig:
     state_dir: str = DEFAULT_STATE_DIR
     group_id: int = 0  # Splitwise group for NEW expenses; 0 = no group
     currency: str = "USD"  # Splitwise currency_code; must match the YNAB budget's currency
+    keep_flag: bool = False  # leave the flag on after the expense is created/updated
 
 
 def _config_value(secrets_dict: dict, key: str):
@@ -139,6 +140,9 @@ def parse_ynab_to_sw_config(secrets_dict: dict):
     )
     config.dry_run = _parse_bool(
         _config_value(secrets_dict, "YNAB_TO_SW_DRY_RUN"), "YNAB_TO_SW_DRY_RUN", errors, False
+    )
+    config.keep_flag = _parse_bool(
+        _config_value(secrets_dict, "YNAB_TO_SW_KEEP_FLAG"), "YNAB_TO_SW_KEEP_FLAG", errors, False
     )
 
     partner = _config_value(secrets_dict, "SW_PARTNER_USER_ID")
@@ -735,16 +739,21 @@ class ynab_splitwise_transfer:
                 continue
             tagged_expense_id = extract_swexp_from_memo(memo)
             if flag in modes:
-                if (
+                if not (
                     transaction.get("deleted")
                     or transaction.get("amount", 0) >= 0
                     or transaction.get("transfer_account_id")
                     or transaction.get("subtransactions")
                 ):
+                    flagged.append((transaction, modes[flag]))
+                    continue
+                if not (config.keep_flag and tagged_expense_id is not None):
                     counts["skipped"] += 1
                     continue
-                flagged.append((transaction, modes[flag]))
-            elif tagged_expense_id is not None:
+                # Kept flag on an already-linked row that is no longer
+                # flag-eligible (e.g. split later): handle it like an
+                # unflagged linked row below.
+            if tagged_expense_id is not None:
                 # Sync pass: looser eligibility (a later split syncs on its
                 # parent total), but never touch the expense for a deleted,
                 # inflow, zero or transfer row.
@@ -886,6 +895,14 @@ class ynab_splitwise_transfer:
                 return  # orphaned: flag left in place, not a failure
             existing_cost, existing_users = self.sw.expense_shares_cents(existing)
             desired_cost, desired_users = expense_request_cents(desired)
+            if (config.keep_flag and existing_cost == desired_cost
+                    and extract_split_mode(existing.getDetails()) == mode):
+                # Kept flag, same colour as when it was sent: this is a later
+                # edit, not a re-flag. Keep the shares (a manual split survives).
+                desired = dict(desired, users=[
+                    {"id": uid, "paid": _cents_to_str(paid), "owed": _cents_to_str(owed)}
+                    for uid, (paid, owed) in existing_users.items()])
+                desired_users = existing_users
             if (existing_cost == desired_cost and existing_users == desired_users
                     and _expense_meta_matches(existing, desired)):
                 stats["unchanged"] += 1
@@ -902,11 +919,16 @@ class ynab_splitwise_transfer:
                 return
 
         # Only flag_color (+ memo when the tag is missing): never the whole transaction.
-        patch_fields = {"id": transaction_id, "flag_color": None}
+        # With keep_flag the flag stays; only a missing memo tag is written.
+        patch_fields = {"id": transaction_id}
+        if not config.keep_flag:
+            patch_fields["flag_color"] = None
         if memo_expense_id is None:
             patch_fields["memo"] = append_memo_tag(
                 transaction.get("memo"), construct_memo_swexp_tag(expense_id), YNAB_MEMO_MAX_LENGTH
             )
+        if len(patch_fields) == 1:
+            return
         self.ynab.update_transactions(self.ynab_budget_id, [patch_fields])
         stats["patched"] += 1
 

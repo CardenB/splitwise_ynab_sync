@@ -175,6 +175,7 @@ you no longer want it.
 | `YNAB_TO_SW_FLAG_SELF_PAYS` | - | Required when enabled. |
 | `YNAB_TO_SW_GROUP_ID` | `0` | Splitwise group for **new** expenses (0 = non-group). Both people must be in it. Updates never move an expense between groups. |
 | `YNAB_TO_SW_CURRENCY` | `USD` | Currency of every expense created or updated. Must match your YNAB budget. Always sent, because Splitwise otherwise uses the API user's default currency. |
+| `YNAB_TO_SW_KEEP_FLAG` | `false` | Leave the flag on after the expense is created. Later edits to a still-flagged row update the expense but keep its shares (a manual split survives) unless the colour changed (= re-flag) or the amount changed. The `[SWEXP:]` memo tag, not the flag, then shows that it was sent. |
 | `YNAB_TO_SW_STATE_DIR` | `.state/` next to `main.py` (gitignored) | Must be writable. State files are per budget, so users can share the directory. |
 | `YNAB_TO_SW_DRY_RUN` | `false` | Reads and plans only. Logs counts, writes nothing to YNAB or Splitwise, and never advances state past the baseline. |
 

@@ -275,6 +275,12 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(cfg.group_id, 0)
             self.assertTrue(any("YNAB_TO_SW_GROUP_ID" in e for e in errors))
 
+    def test_keep_flag(self):
+        cfg, errors = parse_ynab_to_sw_config(dict(self.GOOD))
+        self.assertEqual((cfg.keep_flag, errors), (False, []))
+        cfg, errors = parse_ynab_to_sw_config(dict(self.GOOD, ynab_to_sw_keep_flag="true"))
+        self.assertEqual((cfg.keep_flag, errors), (True, []))
+
     def test_currency(self):
         cfg, errors = parse_ynab_to_sw_config(dict(self.GOOD))
         self.assertEqual((cfg.currency, errors), ("USD", []))
@@ -553,6 +559,68 @@ class TestAssociatedReflag(TransferTestBase):
         if existing is not None:
             self.fake_sw.expenses[900] = existing
         return t.ynab_to_sw(self.cfg(**cfg))
+
+    # --- keep_flag: the flag stays on after the expense is created/updated ---
+
+    def test_keep_flag_create_writes_only_memo_tag(self):
+        self.assertEqual(self.run_one("purple", -10000, None, memo="lunch", keep_flag=True), 0)
+        self.assertEqual(len(self.created_expenses()), 1)
+        (p,) = self.patches()
+        self.assertNotIn("flag_color", p)
+        self.assertEqual(set(p), {"id", "memo"})
+        self.assertTrue(p["memo"].startswith("lunch [SWEXP:"))
+
+    def test_keep_flag_echo_makes_no_write(self):
+        existing = sw_expense("10.00", [(111, "10.00", "5.00"), (222, "0.00", "5.00")],
+                              details=HALF_DETAILS, description="Payee a — x")
+        self.assertEqual(self.run_one("purple", -10000, existing, keep_flag=True), 0)
+        self.fake_sw.update_expense.assert_not_called()
+        self.fake_sw.create_expense.assert_not_called()
+        self.assertEqual(self.patches(), [])
+
+    def test_keep_flag_later_edit_keeps_manual_split(self):
+        existing = sw_expense("10.00", [(111, "10.00", "3.00"), (222, "0.00", "7.00")],
+                              details=HALF_DETAILS, description="Payee a — old")
+        self.assertEqual(self.run_one("purple", -10000, existing, memo="new [SWEXP:900]",
+                                      keep_flag=True), 0)
+        (call,) = self.fake_sw.update_expense.call_args_list
+        req = call.args[1]
+        self.assertEqual(req["description"], "Payee a — new")
+        self.assertEqual(sorted((u["id"], u["owed"]) for u in req["users"]),
+                         [(111, "3.00"), (222, "7.00")])
+        self.assertEqual(self.patches(), [])
+
+    def test_keep_flag_manual_split_untouched_when_nothing_else_changed(self):
+        existing = sw_expense("10.00", [(111, "10.00", "3.00"), (222, "0.00", "7.00")],
+                              details=HALF_DETAILS, description="Payee a — x")
+        self.assertEqual(self.run_one("purple", -10000, existing, keep_flag=True), 0)
+        self.fake_sw.update_expense.assert_not_called()
+
+    def test_keep_flag_colour_change_is_a_reflag(self):
+        existing = sw_expense("10.00", [(111, "10.00", "3.00"), (222, "0.00", "7.00")],
+                              details=HALF_DETAILS, description="Payee a — x")
+        self.assertEqual(self.run_one("green", -10000, existing, keep_flag=True), 0)
+        (call,) = self.fake_sw.update_expense.call_args_list
+        self.assertEqual([(u["id"], u["owed"]) for u in call.args[1]["users"]],
+                         [(111, "0.00"), (222, "10.00")])
+        self.assertEqual(self.patches(), [])
+
+    def test_keep_flag_amount_change_recomputes_shares(self):
+        existing = sw_expense("10.00", [(111, "10.00", "3.00"), (222, "0.00", "7.00")],
+                              details=HALF_DETAILS, description="Payee a — x")
+        self.assertEqual(self.run_one("purple", -12000, existing, keep_flag=True), 0)
+        (call,) = self.fake_sw.update_expense.call_args_list
+        self.assertEqual([u["owed"] for u in call.args[1]["users"]], ["6.00", "6.00"])
+
+    def test_keep_flag_linked_row_split_later_still_syncs(self):
+        existing = sw_expense("10.00", [(111, "10.00", "5.00"), (222, "0.00", "5.00")],
+                              details=HALF_DETAILS, description="Payee a — x")
+        t = self.make_transfer([txn("a", -10000, "purple", memo="y [SWEXP:900]",
+                                    subtransactions=[{"amount": -5000}, {"amount": -5000}])])
+        self.fake_sw.expenses[900] = existing
+        self.assertEqual(t.ynab_to_sw(self.cfg(keep_flag=True)), 0)
+        (call,) = self.fake_sw.update_expense.call_args_list
+        self.assertEqual(call.args[1]["description"], "Payee a — y")
 
     def test_create_uses_configured_group(self):
         self.assertEqual(self.run_one("purple", -10000, None, memo="lunch", group_id=4242), 0)
