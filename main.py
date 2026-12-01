@@ -96,6 +96,7 @@ class YnabToSwConfig:
     flag_self_pays: Optional[str] = None
     dry_run: bool = False
     state_dir: str = DEFAULT_STATE_DIR
+    group_id: int = 0  # Splitwise group for NEW expenses; 0 = no group
 
 
 def _config_value(secrets_dict: dict, key: str):
@@ -171,6 +172,16 @@ def parse_ynab_to_sw_config(secrets_dict: dict):
     if len(set(flags)) != len(flags):
         errors.append("YNAB_TO_SW flag colours must all be different")
 
+    group = _config_value(secrets_dict, "YNAB_TO_SW_GROUP_ID")
+    if group is not None and str(group).strip() != "":
+        try:
+            config.group_id = int(str(group).strip())
+            if config.group_id < 0:
+                raise ValueError
+        except ValueError:
+            errors.append("YNAB_TO_SW_GROUP_ID must be a Splitwise group id (0 = no group)")
+            config.group_id = 0
+
     state_dir = _config_value(secrets_dict, "YNAB_TO_SW_STATE_DIR")
     if state_dir is not None and str(state_dir).strip() != "":
         config.state_dir = str(state_dir).strip()
@@ -238,8 +249,10 @@ def expense_description(transaction: dict, max_len: int = SW_DESCRIPTION_MAX) ->
     return text
 
 
-def build_splitwise_expense(transaction: dict, mode: str, owner_id, partner_id) -> dict:
-    """Build the sw.create_expense() request for a flagged YNAB outflow."""
+def build_splitwise_expense(transaction: dict, mode: str, owner_id, partner_id,
+                            group_id: int = 0) -> dict:
+    """Build the sw.create_expense() request for a flagged YNAB outflow.
+    group_id only applies on create: updates leave the expense's group alone."""
     milliunits = -int(transaction["amount"])
     if milliunits <= 0 or milliunits % 10 != 0:
         raise ValueError("amount is not a whole-cent outflow")
@@ -253,7 +266,7 @@ def build_splitwise_expense(transaction: dict, mode: str, owner_id, partner_id) 
         "date": date,
         "description": expense_description(transaction),
         "details": details_with_marker_and_mode(None, transaction["id"], mode),
-        "group_id": 0,
+        "group_id": int(group_id or 0),
         "users": [
             {"id": owner_id, "paid": _cents_to_str(cost_cents), "owed": _cents_to_str(owner_owed)},
             {"id": partner_id, "paid": _cents_to_str(0), "owed": _cents_to_str(partner_owed)},
@@ -830,7 +843,8 @@ class ynab_splitwise_transfer:
         flagged transaction, then clear its flag. Raises on failure."""
         log = self.logger
         transaction_id = transaction["id"]
-        desired = build_splitwise_expense(transaction, mode, owner_id, config.partner_user_id)
+        desired = build_splitwise_expense(transaction, mode, owner_id, config.partner_user_id,
+                                          config.group_id)
         memo_expense_id = extract_swexp_from_memo(transaction.get("memo"))
         marker_expense_id = marker_map.get(transaction_id)
         if (memo_expense_id is not None and marker_expense_id is not None
@@ -899,7 +913,8 @@ class ynab_splitwise_transfer:
             partner_owed = existing_users[int(config.partner_user_id)][1]
             mode = SPLIT_MODE_PARTNER_PAYS if partner_owed == existing_cost else SPLIT_MODE_HALF
         # Parent total, even if the transaction has since been split.
-        desired = build_splitwise_expense(transaction, mode, owner_id, config.partner_user_id)
+        desired = build_splitwise_expense(transaction, mode, owner_id, config.partner_user_id,
+                                          config.group_id)
         desired_cost, _ = expense_request_cents(desired)
         if existing_cost == desired_cost and _expense_meta_matches(existing, desired):
             stats["sync_unchanged"] += 1

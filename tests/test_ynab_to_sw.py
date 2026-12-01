@@ -263,6 +263,16 @@ class TestConfig(unittest.TestCase):
             (222, "purple", "green", "blue", False, main.DEFAULT_STATE_DIR),
         )
 
+    def test_group_id(self):
+        cfg, errors = parse_ynab_to_sw_config(dict(self.GOOD))
+        self.assertEqual((cfg.group_id, errors), (0, []))
+        cfg, errors = parse_ynab_to_sw_config(dict(self.GOOD, ynab_to_sw_group_id="47786352"))
+        self.assertEqual((cfg.group_id, errors), (47786352, []))
+        for bad in ("abc", "-1"):
+            cfg, errors = parse_ynab_to_sw_config(dict(self.GOOD, ynab_to_sw_group_id=bad))
+            self.assertEqual(cfg.group_id, 0)
+            self.assertTrue(any("YNAB_TO_SW_GROUP_ID" in e for e in errors))
+
     def test_uppercase_env_keys(self):
         cfg, errors = parse_ynab_to_sw_config({k.upper(): v for k, v in self.GOOD.items()})
         self.assertEqual(errors, [])
@@ -533,6 +543,23 @@ class TestAssociatedReflag(TransferTestBase):
         if existing is not None:
             self.fake_sw.expenses[900] = existing
         return t.ynab_to_sw(self.cfg(**cfg))
+
+    def test_create_uses_configured_group(self):
+        self.assertEqual(self.run_one("purple", -10000, None, memo="lunch", group_id=4242), 0)
+        (req,) = self.created_expenses()
+        self.assertEqual(req["group_id"], 4242)
+
+    def test_create_without_group_is_non_group(self):
+        self.assertEqual(self.run_one("purple", -10000, None, memo="lunch"), 0)
+        (req,) = self.created_expenses()
+        self.assertEqual(req["group_id"], 0)
+
+    def test_update_leaves_group_alone(self):
+        existing = sw_expense("10.00", [(111, "10.00", "5.00"), (222, "0.00", "5.00")],
+                              details=HALF_DETAILS)
+        self.assertEqual(self.run_one("green", -10000, existing, group_id=4242), 0)
+        (call,) = self.fake_sw.update_expense.call_args_list
+        self.assertNotIn("group_id", call.args[1])
 
     def test_reflag_half_to_partner_pays_updates_same_expense(self):
         existing = sw_expense("10.00", [(111, "10.00", "5.00"), (222, "0.00", "5.00")],
