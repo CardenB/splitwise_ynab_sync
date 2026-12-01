@@ -214,6 +214,30 @@ def _expense_meta_matches(existing, desired: dict) -> bool:
             and (existing.getDescription() or "").strip() == desired["description"])
 
 
+# Machine tags other jobs put in YNAB memos: [SWEXP:<id>] / [SWID:<id>-<hash>]
+# (this repo), [amz:<order ids>] and [<ASIN>] (ynab_amazon_split). Stripped so
+# the description is readable and doesn't change when only a tag is added.
+MEMO_TAG_RE = re.compile(r"\[(?:SWEXP:\d+|SWID:[^\]]*|amz:[0-9A-Z,-]+|[A-Z0-9]{10})\]")
+SW_DESCRIPTION_MAX = 120
+
+
+def expense_description(transaction: dict, max_len: int = SW_DESCRIPTION_MAX) -> str:
+    """'Payee — memo' (machine tags removed), or whichever one exists, cut at a
+    word boundary to max_len. Falls back to 'YNAB transaction'."""
+    payee = " ".join((transaction.get("payee_name") or "").split())
+    memo = " ".join(MEMO_TAG_RE.sub(" ", transaction.get("memo") or "").split())
+    memo = memo.strip(" |;,-—")
+    if memo and memo.casefold() == payee.casefold():
+        memo = ""
+    text = " — ".join(p for p in (payee, memo) if p) or "YNAB transaction"
+    if len(text) > max_len:
+        cut = text[:max_len - 1]
+        if " " in cut[max_len // 2:]:
+            cut = cut[:cut.rindex(" ")]
+        text = cut.rstrip(" |;,-—") + "…"
+    return text
+
+
 def build_splitwise_expense(transaction: dict, mode: str, owner_id, partner_id) -> dict:
     """Build the sw.create_expense() request for a flagged YNAB outflow."""
     milliunits = -int(transaction["amount"])
@@ -227,7 +251,7 @@ def build_splitwise_expense(transaction: dict, mode: str, owner_id, partner_id) 
     return {
         "cost": _cents_to_str(cost_cents),
         "date": date,
-        "description": (transaction.get("payee_name") or "").strip() or "YNAB transaction",
+        "description": expense_description(transaction),
         "details": details_with_marker_and_mode(None, transaction["id"], mode),
         "group_id": 0,
         "users": [
@@ -883,6 +907,12 @@ class ynab_splitwise_transfer:
         stats["synced"] += 1
         if config.dry_run:
             return
+        if existing_cost == desired_cost:
+            # Only date/description changed: keep the shares as they are, so a
+            # manual split adjustment in Splitwise survives (e.g. a memo edit).
+            desired = dict(desired, users=[
+                {"id": uid, "paid": _cents_to_str(paid), "owed": _cents_to_str(owed)}
+                for uid, (paid, owed) in existing_users.items()])
         self._update_expense_in_place(transaction_id, expense_id, existing, desired, mode)
         self.logger.info("YNAB->Splitwise: transaction %s edited -> synced expense %s.",
                          transaction_id, expense_id)

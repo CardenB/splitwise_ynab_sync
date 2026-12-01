@@ -197,6 +197,32 @@ class TestShares(unittest.TestCase):
         e = build_splitwise_expense(txn("t1", -1000, "purple", payee_name=None), SPLIT_MODE_HALF, 1, 2)
         self.assertEqual(e["description"], "YNAB transaction")
 
+    def test_description_payee_and_memo(self):
+        e = build_splitwise_expense(txn("t1", -1000, "purple", payee_name="Costco",
+                                        memo="groceries + paper towels"), SPLIT_MODE_HALF, 1, 2)
+        self.assertEqual(e["description"], "Costco — groceries + paper towels")
+
+    def test_description_strips_machine_tags(self):
+        t = txn("t1", -1000, "purple", payee_name="Amazon",
+                memo="[amz:112-1234567-1234567] Dish soap; Sponges [B000ABC123][B0DEF45678] [SWEXP:42]")
+        self.assertEqual(main.expense_description(t), "Amazon — Dish soap; Sponges")
+        # adding the SWEXP tag after create must not change the description
+        t2 = dict(t, memo=t["memo"].replace(" [SWEXP:42]", ""))
+        self.assertEqual(main.expense_description(t2), main.expense_description(t))
+
+    def test_description_memo_only_and_duplicate(self):
+        self.assertEqual(main.expense_description(txn("t1", -1, None, payee_name=None, memo="Dinner")),
+                         "Dinner")
+        self.assertEqual(main.expense_description(txn("t1", -1, None, payee_name="Venmo", memo="venmo")),
+                         "Venmo")
+        self.assertEqual(main.expense_description(txn("t1", -1, None, payee_name="", memo="[SWEXP:9]")),
+                         "YNAB transaction")
+
+    def test_description_truncated_at_word(self):
+        d = main.expense_description(txn("t1", -1, None, payee_name="Shop", memo="word " * 60))
+        self.assertLessEqual(len(d), main.SW_DESCRIPTION_MAX)
+        self.assertTrue(d.endswith("word…"))
+
     def test_build_expense_rejects_sub_cent(self):
         with self.assertRaises(ValueError):
             build_splitwise_expense(txn("t1", -1005, "purple"), SPLIT_MODE_HALF, 1, 2)
@@ -326,7 +352,8 @@ class TestYnabToSw(TransferTestBase):
     def test_idempotent_reuse_via_marker(self):
         """Marker-only association: no second expense, tag added once."""
         t = self.make_transfer([txn("a", -1000, "purple", memo="lunch")], marker_map={"a": 777})
-        self.fake_sw.expenses[777] = sw_expense("1.00", [(111, "1.00", "0.50"), (222, "0.00", "0.50")])
+        self.fake_sw.expenses[777] = sw_expense("1.00", [(111, "1.00", "0.50"), (222, "0.00", "0.50")],
+                                                description="Payee a — lunch")
         self.assertEqual(t.ynab_to_sw(self.cfg()), 0)
         self.fake_sw.create_expense.assert_not_called()
         self.fake_sw.update_expense.assert_not_called()
@@ -470,7 +497,8 @@ class TestDeltaState(TransferTestBase):
         (p,) = self.patches()
         echo = txn("a", -1000, p["flag_color"], memo=p["memo"])
         self.fake_sw.expenses[1001] = sw_expense(
-            "1.00", [(111, "1.00", "0.50"), (222, "0.00", "0.50")], details=HALF_DETAILS)
+            "1.00", [(111, "1.00", "0.50"), (222, "0.00", "0.50")], details=HALF_DETAILS,
+            description="Payee a — m")
         self.fake_ynab.delta = [echo]
         self.fake_ynab.knowledge = 300
         self.assertEqual(t.ynab_to_sw(self.cfg()), 0)
@@ -522,7 +550,8 @@ class TestAssociatedReflag(TransferTestBase):
         self.assertEqual(p, {"id": "a", "flag_color": None})  # tag already present
 
     def test_reflag_identical_split_no_splitwise_write(self):
-        existing = sw_expense("10.00", [(111, "10.00", "5.00"), (222, "0.00", "5.00")])
+        existing = sw_expense("10.00", [(111, "10.00", "5.00"), (222, "0.00", "5.00")],
+                              description="Payee a — x")
         self.assertEqual(self.run_one("purple", -10000, existing), 0)
         self.fake_sw.update_expense.assert_not_called()
         self.fake_sw.create_expense.assert_not_called()
@@ -622,16 +651,26 @@ class TestSyncPass(TransferTestBase):
 
     def test_unchanged_echo_makes_no_write(self):
         existing = sw_expense("10.00", [(111, "10.00", "5.00"), (222, "0.00", "5.00")],
-                              details=HALF_DETAILS)
+                              details=HALF_DETAILS, description="Payee a — x")
         self.assertEqual(self.run_sync(txn("a", -10000, None, memo="x [SWEXP:900]"), existing), 0)
         self.fake_sw.update_expense.assert_not_called()
 
     def test_manual_split_survives_unrelated_edit(self):
         existing = sw_expense("10.00", [(111, "10.00", "3.00"), (222, "0.00", "7.00")],
-                              details=HALF_DETAILS)
+                              details=HALF_DETAILS, description="Payee a — new memo")
         edited = txn("a", -10000, None, memo="new memo [SWEXP:900]", category_id="other")
         self.assertEqual(self.run_sync(edited, existing), 0)
         self.fake_sw.update_expense.assert_not_called()
+
+    def test_memo_edit_syncs_description_keeps_manual_split(self):
+        existing = sw_expense("10.00", [(111, "10.00", "3.00"), (222, "0.00", "7.00")],
+                              details=HALF_DETAILS, description="Payee a — old memo")
+        edited = txn("a", -10000, None, memo="new memo [SWEXP:900]")
+        self.assertEqual(self.run_sync(edited, existing), 0)
+        req = self.update_req()
+        self.assertEqual(req["description"], "Payee a — new memo")
+        self.assertEqual(sorted((u["id"], u["paid"], u["owed"]) for u in req["users"]),
+                         [(111, "10.00", "3.00"), (222, "0.00", "7.00")])
 
     def test_date_change_syncs(self):
         existing = sw_expense("10.00", [(111, "10.00", "5.00"), (222, "0.00", "5.00")],
