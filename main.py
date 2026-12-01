@@ -97,6 +97,7 @@ class YnabToSwConfig:
     dry_run: bool = False
     state_dir: str = DEFAULT_STATE_DIR
     group_id: int = 0  # Splitwise group for NEW expenses; 0 = no group
+    currency: str = "USD"  # Splitwise currency_code; must match the YNAB budget's currency
 
 
 def _config_value(secrets_dict: dict, key: str):
@@ -182,6 +183,14 @@ def parse_ynab_to_sw_config(secrets_dict: dict):
             errors.append("YNAB_TO_SW_GROUP_ID must be a Splitwise group id (0 = no group)")
             config.group_id = 0
 
+    currency = _config_value(secrets_dict, "YNAB_TO_SW_CURRENCY")
+    if currency is not None and str(currency).strip() != "":
+        currency = str(currency).strip().upper()
+        if re.fullmatch(r"[A-Z]{3}", currency):
+            config.currency = currency
+        else:
+            errors.append("YNAB_TO_SW_CURRENCY must be a 3-letter currency code, e.g. USD")
+
     state_dir = _config_value(secrets_dict, "YNAB_TO_SW_STATE_DIR")
     if state_dir is not None and str(state_dir).strip() != "":
         config.state_dir = str(state_dir).strip()
@@ -219,10 +228,11 @@ def expense_request_cents(expense: dict) -> tuple:
 
 
 def _expense_meta_matches(existing, desired: dict) -> bool:
-    """Same calendar date and description as the desired request."""
+    """Same calendar date, description and currency as the desired request."""
     existing_date = str(existing.getDate() or "")[:10]
     return (existing_date == desired["date"][:10]
-            and (existing.getDescription() or "").strip() == desired["description"])
+            and (existing.getDescription() or "").strip() == desired["description"]
+            and (existing.getCurrencyCode() or "") == desired["currency_code"])
 
 
 # Machine tags other jobs put in YNAB memos: [SWEXP:<id>] / [SWID:<id>-<hash>]
@@ -250,7 +260,7 @@ def expense_description(transaction: dict, max_len: int = SW_DESCRIPTION_MAX) ->
 
 
 def build_splitwise_expense(transaction: dict, mode: str, owner_id, partner_id,
-                            group_id: int = 0) -> dict:
+                            group_id: int = 0, currency: str = "USD") -> dict:
     """Build the sw.create_expense() request for a flagged YNAB outflow.
     group_id only applies on create: updates leave the expense's group alone."""
     milliunits = -int(transaction["amount"])
@@ -267,6 +277,9 @@ def build_splitwise_expense(transaction: dict, mode: str, owner_id, partner_id,
         "description": expense_description(transaction),
         "details": details_with_marker_and_mode(None, transaction["id"], mode),
         "group_id": int(group_id or 0),
+        # Always explicit: without it Splitwise uses the API user's default
+        # currency (EUR for one of us), not the YNAB budget's.
+        "currency_code": currency,
         "users": [
             {"id": owner_id, "paid": _cents_to_str(cost_cents), "owed": _cents_to_str(owner_owed)},
             {"id": partner_id, "paid": _cents_to_str(0), "owed": _cents_to_str(partner_owed)},
@@ -844,7 +857,7 @@ class ynab_splitwise_transfer:
         log = self.logger
         transaction_id = transaction["id"]
         desired = build_splitwise_expense(transaction, mode, owner_id, config.partner_user_id,
-                                          config.group_id)
+                                          config.group_id, config.currency)
         memo_expense_id = extract_swexp_from_memo(transaction.get("memo"))
         marker_expense_id = marker_map.get(transaction_id)
         if (memo_expense_id is not None and marker_expense_id is not None
@@ -914,7 +927,7 @@ class ynab_splitwise_transfer:
             mode = SPLIT_MODE_PARTNER_PAYS if partner_owed == existing_cost else SPLIT_MODE_HALF
         # Parent total, even if the transaction has since been split.
         desired = build_splitwise_expense(transaction, mode, owner_id, config.partner_user_id,
-                                          config.group_id)
+                                          config.group_id, config.currency)
         desired_cost, _ = expense_request_cents(desired)
         if existing_cost == desired_cost and _expense_meta_matches(existing, desired):
             stats["sync_unchanged"] += 1

@@ -78,11 +78,13 @@ def sw_user(uid, paid, owed):
     return u
 
 
-def sw_expense(cost, users, deleted=None, details="ynab:x", date=None, description="Payee a"):
+def sw_expense(cost, users, deleted=None, details="ynab:x", date=None, description="Payee a",
+               currency="USD"):
     """users: list of (id, paid, owed) decimal strings, as the SDK returns them."""
     e = MagicMock()
     e.getDate.return_value = date or f"{TODAY}T12:00:00Z"
     e.getDescription.return_value = description
+    e.getCurrencyCode.return_value = currency
     e.getCost.return_value = cost
     e.getUsers.return_value = [sw_user(*u) for u in users]
     e.getDeletedAt.return_value = deleted
@@ -272,6 +274,14 @@ class TestConfig(unittest.TestCase):
             cfg, errors = parse_ynab_to_sw_config(dict(self.GOOD, ynab_to_sw_group_id=bad))
             self.assertEqual(cfg.group_id, 0)
             self.assertTrue(any("YNAB_TO_SW_GROUP_ID" in e for e in errors))
+
+    def test_currency(self):
+        cfg, errors = parse_ynab_to_sw_config(dict(self.GOOD))
+        self.assertEqual((cfg.currency, errors), ("USD", []))
+        cfg, errors = parse_ynab_to_sw_config(dict(self.GOOD, ynab_to_sw_currency="cad"))
+        self.assertEqual((cfg.currency, errors), ("CAD", []))
+        cfg, errors = parse_ynab_to_sw_config(dict(self.GOOD, ynab_to_sw_currency="dollars"))
+        self.assertTrue(any("YNAB_TO_SW_CURRENCY" in e for e in errors))
 
     def test_uppercase_env_keys(self):
         cfg, errors = parse_ynab_to_sw_config({k.upper(): v for k, v in self.GOOD.items()})
@@ -553,6 +563,17 @@ class TestAssociatedReflag(TransferTestBase):
         self.assertEqual(self.run_one("purple", -10000, None, memo="lunch"), 0)
         (req,) = self.created_expenses()
         self.assertEqual(req["group_id"], 0)
+
+    def test_create_sets_currency(self):
+        self.assertEqual(self.run_one("purple", -10000, None, memo="lunch"), 0)
+        self.assertEqual(self.created_expenses()[0]["currency_code"], "USD")
+
+    def test_wrong_currency_is_corrected_keeping_shares(self):
+        existing = sw_expense("10.00", [(111, "10.00", "5.00"), (222, "0.00", "5.00")],
+                              details=HALF_DETAILS, description="Payee a — x", currency="EUR")
+        self.assertEqual(self.run_one("purple", -10000, existing), 0)
+        (call,) = self.fake_sw.update_expense.call_args_list
+        self.assertEqual(call.args[1]["currency_code"], "USD")
 
     def test_update_leaves_group_alone(self):
         existing = sw_expense("10.00", [(111, "10.00", "5.00"), (222, "0.00", "5.00")],

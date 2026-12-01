@@ -121,6 +121,7 @@ A transaction is **associated** with a Splitwise expense if its memo has
      Your partner sees it in Splitwise and as the memo in their own YNAB.
    - Date: the YNAB transaction date.
    - Group: `YNAB_TO_SW_GROUP_ID` (default non-group).
+   - Currency: `YNAB_TO_SW_CURRENCY` (default `USD`), never the Splitwise account default.
    - Details: `ynab:<transaction id> split:<half|partner_pays>`.
 2. **Associated:** the existing expense is brought in line instead. If cost,
    both users' paid/owed amounts, date and description already match, there is
@@ -173,6 +174,7 @@ you no longer want it.
 | `YNAB_TO_SW_FLAG_PARTNER_PAYS` | - | Required when enabled. |
 | `YNAB_TO_SW_FLAG_SELF_PAYS` | - | Required when enabled. |
 | `YNAB_TO_SW_GROUP_ID` | `0` | Splitwise group for **new** expenses (0 = non-group). Both people must be in it. Updates never move an expense between groups. |
+| `YNAB_TO_SW_CURRENCY` | `USD` | Currency of every expense created or updated. Must match your YNAB budget. Always sent, because Splitwise otherwise uses the API user's default currency. |
 | `YNAB_TO_SW_STATE_DIR` | `.state/` next to `main.py` (gitignored) | Must be writable. State files are per budget, so users can share the directory. |
 | `YNAB_TO_SW_DRY_RUN` | `false` | Reads and plans only. Logs counts, writes nothing to YNAB or Splitwise, and never advances state past the baseline. |
 

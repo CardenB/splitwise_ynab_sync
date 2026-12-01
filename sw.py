@@ -395,6 +395,8 @@ class SW():
         e.setDescription(expense['description'])
         if expense.get('details'):
             e.setDetails(expense['details'])
+        if expense.get('currency_code'):
+            e.setCurrencyCode(expense['currency_code'])
         users = []
         for user in expense['users']:
             u = ExpenseUser()
@@ -416,6 +418,8 @@ class SW():
         e.setDescription(expense['description'])
         if expense.get('details'):
             e.setDetails(expense['details'])
+        if expense.get('currency_code'):
+            e.setCurrencyCode(expense['currency_code'])
         if 'group_id' in expense:
             e.setGroupId(expense['group_id'])
 
