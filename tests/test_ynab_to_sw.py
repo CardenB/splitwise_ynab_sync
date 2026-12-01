@@ -560,6 +560,46 @@ class TestAssociatedReflag(TransferTestBase):
             self.fake_sw.expenses[900] = existing
         return t.ynab_to_sw(self.cfg(**cfg))
 
+    # --- inflow + own "<you> pays" colour (blue in these tests): you owe your partner all of it ---
+
+    def test_self_pays_inflow_creates_owner_owes(self):
+        self.assertEqual(self.run_one("blue", 10010, None, memo="refund"), 0)
+        (req,) = self.created_expenses()
+        self.assertEqual(req["cost"], "10.01")
+        self.assertEqual(sorted((u["id"], u["paid"], u["owed"]) for u in req["users"]),
+                         [(111, "0.00", "10.01"), (222, "10.01", "0.00")])
+        self.assertIn("split:owner_owes", req["details"])
+        (p,) = self.patches()
+        self.assertIsNone(p["flag_color"])
+        self.assertIn("[SWEXP:", p["memo"])
+
+    def test_self_pays_inflow_keep_flag(self):
+        self.assertEqual(self.run_one("blue", 5000, None, memo="refund", keep_flag=True), 0)
+        self.assertEqual(len(self.created_expenses()), 1)
+        (p,) = self.patches()
+        self.assertNotIn("flag_color", p)
+
+    def test_self_pays_outflow_still_ignored(self):
+        self.assertEqual(self.run_one("blue", -5000, None, memo="mine"), 0)
+        self.fake_sw.create_expense.assert_not_called()
+        self.assertEqual(self.patches(), [])
+
+    def test_split_colours_on_inflow_still_skipped(self):
+        for flag in ("purple", "green"):
+            self.assertEqual(self.run_one(flag, 5000, None, memo="in"), 0)
+            self.fake_sw.create_expense.assert_not_called()
+
+    def test_self_pays_inflow_on_splitwise_account_row_skipped(self):
+        t = self.make_transfer([txn("a", 5000, "blue", memo="x", account_id=SW_ACCOUNT_ID)])
+        self.assertEqual(t.ynab_to_sw(self.cfg()), 0)
+        self.fake_sw.create_expense.assert_not_called()
+
+    def test_owner_owes_reflag_same_is_unchanged(self):
+        existing = sw_expense("10.00", [(111, "0.00", "10.00"), (222, "10.00", "0.00")],
+                              details="ynab:a split:owner_owes", description="Payee a — x")
+        self.assertEqual(self.run_one("blue", 10000, existing), 0)
+        self.fake_sw.update_expense.assert_not_called()
+
     # --- keep_flag: the flag stays on after the expense is created/updated ---
 
     def test_keep_flag_create_writes_only_memo_tag(self):
@@ -776,6 +816,21 @@ class TestSyncPass(TransferTestBase):
                               details=HALF_DETAILS, description="Payee a — new memo")
         edited = txn("a", -10000, None, memo="new memo [SWEXP:900]", category_id="other")
         self.assertEqual(self.run_sync(edited, existing), 0)
+        self.fake_sw.update_expense.assert_not_called()
+
+    def test_linked_owner_owes_inflow_syncs(self):
+        existing = sw_expense("10.00", [(111, "0.00", "10.00"), (222, "10.00", "0.00")],
+                              details="ynab:a split:owner_owes", description="Payee a — old")
+        self.run_sync(txn("a", 12000, None, memo="new [SWEXP:900]"), existing)
+        req = self.update_req()
+        self.assertEqual(req["cost"], "12.00")
+        self.assertEqual(sorted((u["id"], u["paid"], u["owed"]) for u in req["users"]),
+                         [(111, "0.00", "12.00"), (222, "12.00", "0.00")])
+
+    def test_direction_change_orphans_without_write(self):
+        existing = sw_expense("10.00", [(111, "0.00", "10.00"), (222, "10.00", "0.00")],
+                              details="ynab:a split:owner_owes", description="Payee a — x")
+        self.run_sync(txn("a", -10000, None, memo="x [SWEXP:900]"), existing)
         self.fake_sw.update_expense.assert_not_called()
 
     def test_memo_edit_syncs_description_keeps_manual_split(self):

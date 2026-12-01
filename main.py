@@ -83,6 +83,9 @@ YNAB_MEMO_MAX_LENGTH = 500
 DEFAULT_STATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".state")
 SPLIT_MODE_HALF = "half"
 SPLIT_MODE_PARTNER_PAYS = "partner_pays"
+# Inflow flagged with your own "<you> pays" colour: the money belongs to your
+# partner, so you owe them all of it (partner is the payer in Splitwise).
+SPLIT_MODE_OWNER_OWES = "owner_owes"
 _TRUE_STRINGS = ("true", "1", "yes", "on")
 _FALSE_STRINGS = ("false", "0", "no", "off", "")
 
@@ -217,6 +220,8 @@ def compute_shares(cost_cents: int, mode: str) -> tuple:
         partner = cost_cents // 2
     elif mode == SPLIT_MODE_PARTNER_PAYS:
         partner = cost_cents
+    elif mode == SPLIT_MODE_OWNER_OWES:
+        partner = 0
     else:
         raise ValueError(f"unknown split mode {mode}")
     return cost_cents - partner, partner
@@ -265,13 +270,16 @@ def expense_description(transaction: dict, max_len: int = SW_DESCRIPTION_MAX) ->
 
 def build_splitwise_expense(transaction: dict, mode: str, owner_id, partner_id,
                             group_id: int = 0, currency: str = "USD") -> dict:
-    """Build the sw.create_expense() request for a flagged YNAB outflow.
+    """Build the sw.create_expense() request for a flagged YNAB outflow (or,
+    for SPLIT_MODE_OWNER_OWES, inflow).
     group_id only applies on create: updates leave the expense's group alone."""
-    milliunits = -int(transaction["amount"])
+    inflow_mode = mode == SPLIT_MODE_OWNER_OWES
+    milliunits = int(transaction["amount"]) if inflow_mode else -int(transaction["amount"])
     if milliunits <= 0 or milliunits % 10 != 0:
-        raise ValueError("amount is not a whole-cent outflow")
+        raise ValueError("amount is not a whole-cent " + ("inflow" if inflow_mode else "outflow"))
     cost_cents = milliunits // 10
     owner_owed, partner_owed = compute_shares(cost_cents, mode)
+    owner_paid = 0 if inflow_mode else cost_cents
     # Noon UTC keeps the calendar day stable in any US timezone, and
     # sw_to_ynab reads the date back as YYYY-MM-DD.
     date = datetime.strptime(transaction["date"], "%Y-%m-%d").strftime("%Y-%m-%dT12:00:00Z")
@@ -285,8 +293,9 @@ def build_splitwise_expense(transaction: dict, mode: str, owner_id, partner_id,
         # currency (EUR for one of us), not the YNAB budget's.
         "currency_code": currency,
         "users": [
-            {"id": owner_id, "paid": _cents_to_str(cost_cents), "owed": _cents_to_str(owner_owed)},
-            {"id": partner_id, "paid": _cents_to_str(0), "owed": _cents_to_str(partner_owed)},
+            {"id": owner_id, "paid": _cents_to_str(owner_paid), "owed": _cents_to_str(owner_owed)},
+            {"id": partner_id, "paid": _cents_to_str(cost_cents - owner_paid),
+             "owed": _cents_to_str(partner_owed)},
         ],
     }
 
@@ -726,19 +735,33 @@ class ynab_splitwise_transfer:
                     continue
                 # Flag changed or row deleted: forget it so a new flag counts.
                 del preexisting[transaction_id]
-            if flag == config.flag_self_pays:
-                # Ignored, even if already associated with an expense: the
-                # expense is never changed or deleted automatically.
+            self_pays_inflow = (flag == config.flag_self_pays
+                                and transaction.get("amount", 0) > 0)
+            if flag == config.flag_self_pays and not self_pays_inflow:
+                # Your own cost: ignored, even if already associated with an
+                # expense (never changed or deleted automatically).
                 counts["self_pays"] += 1
                 continue
             if (transaction.get("account_id") == self.ynab_account_id
                     or extract_swid_from_memo(memo)[1] is not None):
                 # Splitwise-account rows / [SWID:] rows belong to sw_to_ynab.
-                if flag in modes:
+                if flag in modes or self_pays_inflow:
                     counts["skipped"] += 1
                 continue
             tagged_expense_id = extract_swexp_from_memo(memo)
-            if flag in modes:
+            if self_pays_inflow:
+                # Money you received that belongs to your partner: you owe it.
+                if not (
+                    transaction.get("deleted")
+                    or transaction.get("transfer_account_id")
+                    or transaction.get("subtransactions")
+                ):
+                    flagged.append((transaction, SPLIT_MODE_OWNER_OWES))
+                    continue
+                if not (config.keep_flag and tagged_expense_id is not None):
+                    counts["skipped"] += 1
+                    continue
+            elif flag in modes:
                 if not (
                     transaction.get("deleted")
                     or transaction.get("amount", 0) >= 0
@@ -757,9 +780,11 @@ class ynab_splitwise_transfer:
                 # Sync pass: looser eligibility (a later split syncs on its
                 # parent total), but never touch the expense for a deleted,
                 # inflow, zero or transfer row.
+                # Inflows can be linked (owner_owes); the direction is checked
+                # against the stored mode in _ynab_to_sw_sync.
                 if (
                     transaction.get("deleted")
-                    or transaction.get("amount", 0) >= 0
+                    or transaction.get("amount", 0) == 0
                     or transaction.get("transfer_account_id")
                 ):
                     orphaned_early.append((transaction_id, tagged_expense_id))
@@ -946,7 +971,17 @@ class ynab_splitwise_transfer:
         mode = extract_split_mode(existing.getDetails())
         if mode is None:
             partner_owed = existing_users[int(config.partner_user_id)][1]
-            mode = SPLIT_MODE_PARTNER_PAYS if partner_owed == existing_cost else SPLIT_MODE_HALF
+            owner_paid = existing_users.get(int(owner_id), (existing_cost, 0))[0]
+            if owner_paid == 0 and partner_owed == 0:
+                mode = SPLIT_MODE_OWNER_OWES
+            else:
+                mode = SPLIT_MODE_PARTNER_PAYS if partner_owed == existing_cost else SPLIT_MODE_HALF
+        if (mode == SPLIT_MODE_OWNER_OWES) != (transaction.get("amount", 0) > 0):
+            stats["orphaned"] += 1
+            self.logger.warning(
+                "YNAB->Splitwise: transaction %s changed direction (inflow/outflow) since expense "
+                "%s was created; expense left unchanged.", transaction_id, expense_id)
+            return
         # Parent total, even if the transaction has since been split.
         desired = build_splitwise_expense(transaction, mode, owner_id, config.partner_user_id,
                                           config.group_id, config.currency)

@@ -84,7 +84,7 @@ Three flag meanings, configured per user:
 | --- | --- | --- |
 | `YNAB_TO_SW_FLAG_SPLIT` (default `purple`) | 50/50 | You paid in full; your partner owes half. An odd cent is owed by you (your partner owes the floor half). |
 | `YNAB_TO_SW_FLAG_PARTNER_PAYS` (required) | partner pays | You paid in full; your partner owes 100%. |
-| `YNAB_TO_SW_FLAG_SELF_PAYS` (required) | you pay | Nothing. The transaction is ignored and the flag is left in place. |
+| `YNAB_TO_SW_FLAG_SELF_PAYS` (required) | you pay | **Outflow:** nothing; it's your own cost and the flag is left in place. **Inflow:** the money belongs to your partner, so you owe them all of it (Splitwise: partner paid, you owe 100%; details `split:owner_owes`). |
 
 #### Which transactions are picked up
 

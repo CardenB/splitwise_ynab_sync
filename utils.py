@@ -153,11 +153,11 @@ def append_memo_tag(memo, tag: str, max_len: int) -> str:
 # Split mode remembered in the Splitwise expense details next to the marker,
 # e.g. "ynab:<transaction id> split:half", so later YNAB edits can be synced
 # with the mode the user originally chose.
-SPLIT_MODE_RE = re.compile(r"\bsplit:(half|partner_pays)\b")
+SPLIT_MODE_RE = re.compile(r"\bsplit:(half|partner_pays|owner_owes)\b")
 
 
 def extract_split_mode(details):
-    """Return the stored split mode ('half' / 'partner_pays') or None."""
+    """Return the stored split mode ('half' / 'partner_pays' / 'owner_owes') or None."""
     if not details:
         return None
     match = SPLIT_MODE_RE.search(details)
