@@ -114,7 +114,11 @@ A transaction is **associated** with a Splitwise expense if its memo has
 
 1. **Not associated:** a Splitwise expense is created between you and
    `SW_PARTNER_USER_ID`.
-   - Description: the payee.
+   - Description: `Payee — memo`, so it says what the purchase was (e.g.
+     `Costco — groceries + paper towels`). Machine tags (`[SWEXP:]`, `[SWID:]`,
+     `[amz:]`, `[ASIN]`) are removed and it is cut at a word to 120
+     characters. Payee or memo alone if only one exists, else `YNAB transaction`.
+     Your partner sees it in Splitwise and as the memo in their own YNAB.
    - Date: the YNAB transaction date.
    - Details: `ynab:<transaction id> split:<half|partner_pays>`.
 2. **Associated:** the existing expense is brought in line instead. If cost,
@@ -134,10 +138,11 @@ its expense; you don't need to flag it again.
 - The split mode stored in the expense details is used. If it is missing, it
   is inferred: if the partner owes the full cost, it is partner-pays;
   otherwise 50/50.
-- If cost, date and description all match, nothing is written. A manual split
-  adjustment made in Splitwise therefore survives unrelated YNAB edits such as
-  memo or category changes. If the cost changes, the shares are recomputed
-  from the mode.
+- If cost, date and description all match, nothing is written. A memo or
+  payee edit changes the description, and a date edit changes the date; when the
+  cost is unchanged the update re-sends the expense's existing shares, so a
+  manual split adjustment made in Splitwise survives. Category edits change
+  nothing. If the cost changes, the shares are recomputed from the mode.
 - A transaction that has since been split into subtransactions syncs on its
   parent total.
 - The sync pass never writes to YNAB.
